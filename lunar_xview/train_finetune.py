@@ -140,7 +140,12 @@ def synchronize(device):
 
 
 def train_epoch(model, loader, grid, allowed, positive, bank, optimizer, scaler,
-                generator, cfg, epoch, log, max_steps=None, warmup_steps=0):
+                generator, cfg, epoch, log, max_steps=None, warmup_steps=0,
+                gradient_accumulation=1, gradient_clip_norm=1.):
+    if gradient_accumulation < 1:
+        raise ValueError("gradient_accumulation deve essere positivo")
+    if not math.isfinite(gradient_clip_norm) or gradient_clip_norm <= 0:
+        raise ValueError("gradient_clip_norm deve essere positivo e finito")
     device = next(model.parameters()).device
     model.train()
     if device.type == "cuda":
@@ -148,9 +153,13 @@ def train_epoch(model, loader, grid, allowed, positive, bank, optimizer, scaler,
     synchronize(device)
     start = previous = perf_counter()
     total_loss, examples, skipped = 0., 0, 0
+    optimizer_steps = 0
+    total_steps = len(loader) if max_steps is None else min(max_steps, len(loader))
+    optimizer.zero_grad(set_to_none=True)
     measured_seconds = []
     for step, (ids, panorama) in enumerate(islice(loader, max_steps), 1):
-        optimizer.zero_grad(set_to_none=True)
+        if step > 1 and (step - 1) % gradient_accumulation == 0:
+            optimizer.zero_grad(set_to_none=True)
         q = model.encode_panorama(panorama.to(device, non_blocking=True))
         # La banca puo essere vecchia di un'epoca: serve SOLO a scegliere gli ID.
         with torch.no_grad():
@@ -164,13 +173,19 @@ def train_epoch(model, loader, grid, allowed, positive, bank, optimizer, scaler,
         loss = grid_loss(selected_scores, mask.to(device), cfg["temperature"])
         if not torch.isfinite(loss):
             raise RuntimeError(f"Loss non finita: epoca {epoch}, batch {step}")
-        scaler.scale(loss).backward()
-        scaler.unscale_(optimizer)
-        torch.nn.utils.clip_grad_norm_([p for p in model.parameters() if p.requires_grad], 1.)
-        old_scale = scaler.get_scale()
-        scaler.step(optimizer)
-        scaler.update()
-        skipped += int(scaler.get_scale() < old_scale)
+        group_start = ((step - 1) // gradient_accumulation) * gradient_accumulation
+        group_size = min(gradient_accumulation, total_steps - group_start)
+        scaler.scale(loss / group_size).backward()
+        if step % gradient_accumulation == 0 or step == total_steps:
+            scaler.unscale_(optimizer)
+            torch.nn.utils.clip_grad_norm_(
+                [p for p in model.parameters() if p.requires_grad], gradient_clip_norm
+            )
+            old_scale = scaler.get_scale()
+            scaler.step(optimizer)
+            scaler.update()
+            skipped += int(scaler.get_scale() < old_scale)
+            optimizer_steps += 1
         value = loss.item()
         total_loss += value * len(ids)
         examples += len(ids)
@@ -187,12 +202,13 @@ def train_epoch(model, loader, grid, allowed, positive, bank, optimizer, scaler,
                   f"{seconds:.2f} s | {len(unique)} ritagli distinti", flush=True)
     if not examples:
         raise ValueError("Nessun batch di training")
-    if skipped == step:
+    if skipped == optimizer_steps:
         raise RuntimeError("Tutti gli aggiornamenti saltati per gradienti non finiti")
     return dict(loss=total_loss / examples, train_seconds=perf_counter() - start,
                 peak_cuda_mb=(torch.cuda.max_memory_allocated(device) / 1e6
                               if device.type == "cuda" else 0.),
-                skipped_steps=skipped, measured_steps=len(measured_seconds),
+                skipped_steps=skipped, optimizer_steps=optimizer_steps,
+                measured_steps=len(measured_seconds),
                 mean_step_seconds=(sum(measured_seconds) / len(measured_seconds)
                                    if measured_seconds else None))
 

@@ -392,3 +392,38 @@ senza aggiornamenti saltati. La stima del solo training e **9,1 minuti per epoca
 esclusa la valutazione completa. I tempi del benchmark breve variano anche con
 caricamento dei dati e carico della macchina: un encoder piu piccolo non implica
 automaticamente un training piu veloce. Non e stato avviato un training completo.
+
+## Esperimento TransGeo con DeiT preaddestrato
+
+[`train_transgeo.py`](lunar_xview/train_transgeo.py) avvia un esperimento separato
+con due encoder DeiT-Small distilled indipendenti, inizializzati con i pesi
+ImageNet di DeiT, per panoramiche complete e ritagli della mappa. Il modello usa la testa DeiT per
+produrre embedding normalizzati; le immagini panoramiche vengono ridimensionate
+alla risoluzione configurata, senza dividerle in settori. Positional embeddings
+dinamiche e gradient checkpointing consentono input non quadrati e limitano la
+memoria richiesta.
+
+```powershell
+.\.venv\Scripts\python.exe -m lunar_xview.train_transgeo
+.\.venv\Scripts\python.exe -m lunar_xview.train_transgeo --epochs 1 --batch-size 2
+.\.venv\Scripts\python.exe -m lunar_xview.validate --checkpoint outputs/train_transgeo_NOME/best_patch.pt
+```
+
+La configurazione dedicata e [config_transgeo.json](lunar_xview/config_transgeo.json):
+parte da pesi preaddestrati (`pretrained: true`), usa AdamW con warm-up e scheduling cosine, precisione mista,
+accumulo dei gradienti e validazione a ogni epoca. Riutilizza lo split geografico
+in `outputs/splits.json`, quindi `footprint_m` e `val_fraction` devono corrispondere
+ai parametri con cui quello split e stato generato. Ogni esecuzione salva una nuova
+cartella `outputs/train_transgeo_*/` con configurazione, metriche, log e checkpoint.
+
+`panorama_trainable_blocks` e `map_trainable_blocks` impostano separatamente quanti
+blocchi finali del transformer sbloccare, da `0` a `12`. Con `0` si allenano solo
+le teste DeiT; con `12` si sblocca l'intero encoder, inclusi patch embedding e
+token posizionali. Il valore predefinito `12` fa fine-tuning completo di entrambi.
+
+Questa e una prima pipeline comparabile, non una riproduzione integrale di ogni
+componente sperimentale del paper: il mining hard-negative usa la banca globale
+gia presente nel progetto e la loss e quella multi-positiva della griglia. SAM,
+ring mining e SoftTripletBiLoss non sono inclusi in questa prima versione. L'uso
+dei pesi ImageNet e una scelta di questa pipeline, diversa dal training da zero
+descritto nel paper lunare.

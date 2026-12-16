@@ -18,7 +18,10 @@ from .model import LunarModel
 
 
 def model_from_config(cfg):
-    """Caricamento senza download sia dei vecchi checkpoint sia dei due encoder."""
+    """Costruisce il modello del checkpoint senza scaricare pesi preaddestrati."""
+    if cfg.get("model_type") == "transgeo":
+        from .transgeo_model import TransGeoModel
+        return TransGeoModel(cfg, pretrained=False)
     if cfg.get("model_type") in ("dual_encoder", "dual_efficientnet_b0"):
         from .dual_model import DualEncoderModel
         return DualEncoderModel(cfg, pretrained=False)
@@ -65,7 +68,11 @@ class Validation:
         model.eval()
         self.device = next(model.parameters()).device
         self.grid = CandidateGrid(cfg, "train")
-        dataset = RoverDataset(cfg, split="val", panorama_only=True)
+        if cfg.get("model_type") == "transgeo":
+            from .transgeo_dataset import TransGeoDataset
+            dataset = TransGeoDataset(cfg, split="val", panorama_only=True)
+        else:
+            dataset = RoverDataset(cfg, split="val", panorama_only=True)
         self.rows = dataset.rows
         if not self.rows:
             raise ValueError("Lo split di validazione è vuoto")
